@@ -1,4 +1,5 @@
 import { getSupabaseAdmin } from "@utils/supabaseAdmin";
+import { attachDocumentDescriptions } from "@utils/immigration/documentDescriptions";
 
 // Public endpoint: reachable via the share-token link sent to clients.
 // Do NOT add admin auth gating here (see middleware.js matcher).
@@ -25,7 +26,16 @@ export default async function handler(req, res) {
 
     if (docError) throw docError;
 
-    return res.status(200).json({ form: data.sections, documents: docs });
+    const { data: fileRow } = await supabase
+      .from("files")
+      .select("type")
+      .eq("id", data.file_id)
+      .single();
+
+    return res.status(200).json({
+      form: data.sections,
+      documents: attachDocumentDescriptions(docs, fileRow?.type),
+    });
   } catch (error) {
     return res.status(404).json({ error: "Form not found or invalid link." });
   }

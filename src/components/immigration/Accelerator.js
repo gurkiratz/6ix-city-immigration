@@ -13,6 +13,8 @@ const Accelerator = () => {
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState("");
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [showArchived, setShowArchived] = useState(false);
+  const [fetchError, setFetchError] = useState("");
   const router = useRouter();
 
   useEffect(() => {
@@ -21,14 +23,22 @@ const Accelerator = () => {
 
   const fetchFiles = async () => {
     setLoading(true);
+    setFetchError("");
     try {
       const response = await fetch("/api/immigration/get-files");
-      if (!response.ok) throw new Error("Network response was not ok");
-
-      const data = await response.json();
+      let data = null;
+      try {
+        data = await response.json();
+      } catch {
+        data = null;
+      }
+      if (!response.ok) {
+        throw new Error(data?.error || `Failed to load files (HTTP ${response.status}).`);
+      }
       setFiles(data);
     } catch (error) {
       console.error("Error fetching files:", error);
+      setFetchError(error?.message || "Failed to load files.");
     } finally {
       setLoading(false);
     }
@@ -36,7 +46,11 @@ const Accelerator = () => {
 
   const sortedFiles = useMemo(() => {
     return [...files]
-      .filter((f) => f.name.toLowerCase().includes(searchTerm.toLowerCase()))
+      .filter(
+        (f) =>
+          (showArchived || f.status !== "Archived") &&
+          f.name.toLowerCase().includes(searchTerm.toLowerCase())
+      )
       .sort((a, b) => {
         const dateA = new Date(a.last_edited).getTime();
         const dateB = new Date(b.last_edited).getTime();
@@ -46,7 +60,7 @@ const Accelerator = () => {
 
         return a.name.localeCompare(b.name);
       });
-  }, [files, searchTerm]);
+  }, [files, searchTerm, showArchived]);
 
   if (loading) return <div className="loading-state">Loading your files...</div>;
 
@@ -71,6 +85,14 @@ const Accelerator = () => {
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
           />
+          <label className="archive-toggle">
+            <input
+              type="checkbox"
+              checked={showArchived}
+              onChange={(e) => setShowArchived(e.target.checked)}
+            />
+            Show archived
+          </label>
           <button onClick={fetchFiles} className="refresh-btn">
             <FaSyncAlt />
           </button>
@@ -90,6 +112,15 @@ const Accelerator = () => {
         onClose={() => setIsModalOpen(false)}
         onSuccess={handleCreationSuccess}
       />
+
+      {fetchError && (
+        <div className="error-state" role="alert">
+          <strong>Could not load files:</strong> {fetchError}
+          <button className="btn-secondary" onClick={fetchFiles}>
+            Retry
+          </button>
+        </div>
+      )}
 
       <div className="file-list-container">
         {sortedFiles.length > 0 ? (

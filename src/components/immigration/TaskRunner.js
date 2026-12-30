@@ -13,7 +13,7 @@ const TaskRunner = ({ initialTasks, onTaskToggle }) => {
     const completedTask = queue[0];
 
     try {
-      await onTaskToggle(completedTask.id, false);
+      await onTaskToggle(completedTask.id, true);
 
       setQueue((prev) => prev.slice(1));
 

@@ -3,13 +3,15 @@ import React, { useState } from "react";
 
 const NewFileModal = ({ isOpen, onClose, onSuccess }) => {
   const [name, setName] = useState("");
-  const [type, setType] = useState("Spousal Sponsorship");
+  const [type, setType] = useState("Spousal Sponsorship - Inland");
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [error, setError] = useState("");
 
   if (!isOpen) return null;
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    setError("");
     setIsSubmitting(true);
 
     try {
@@ -19,14 +21,25 @@ const NewFileModal = ({ isOpen, onClose, onSuccess }) => {
         body: JSON.stringify({ name, type, status: "Initiated" }),
       });
 
-      if (response.ok) {
-        const result = await response.json();
-        onSuccess(result.id);
-        onClose();
-        setName("");
+      let result = null;
+      try {
+        result = await response.json();
+      } catch {
+        result = null;
       }
+
+      if (!response.ok) {
+        throw new Error(result?.error || `Failed to create file (HTTP ${response.status}).`);
+      }
+      if (!result?.id) {
+        throw new Error("Server did not return a file id.");
+      }
+      onSuccess(result.id);
+      onClose();
+      setName("");
     } catch (err) {
       console.error("Creation failed", err);
+      setError(err?.message || "Failed to create file. Please try again.");
     } finally {
       setIsSubmitting(false);
     }
@@ -55,11 +68,18 @@ const NewFileModal = ({ isOpen, onClose, onSuccess }) => {
               <option value="Study Permit">Study Permit</option>
               <option value="Visitor Visa">Visitor Visa</option>
               <option value="Super Visa">Super Visa</option>
-              <option value="Spousal Sponsorship">Spousal Sponsorship</option>
+              <option value="Spousal Sponsorship - Inland">Spousal Sponsorship (Inland)</option>
+              <option value="Spousal Sponsorship - Outland">Spousal Sponsorship (Outland)</option>
               <option value="Express Entry">Express Entry</option>
               <option value="Other">Other</option>
             </select>
           </div>
+
+          {error && (
+            <div className="modal-error" role="alert">
+              {error}
+            </div>
+          )}
 
           <div className="modal-actions">
             <button type="button" className="btn-secondary" onClick={onClose}>

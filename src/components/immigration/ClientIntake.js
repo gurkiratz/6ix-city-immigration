@@ -1,10 +1,102 @@
-// Ported from ../immigration (immigrationAccelerator/ClientIntake.tsx).
-// Public page a client lands on via their share-token link.
 import React, { useState, useEffect } from "react";
 import { useRouter } from "next/router";
-//import QuestionnaireRunner from "./QuestionnaireRunner";
 import ClientDocumentChecklist from "./ClientDocumentChecklist";
-
+import { MONTH_YEAR_FIELDS, parseFlexibleDate } from "../../utils/immigration/dateFormat";
+import {
+  collectChronologyIssues,
+  collectCrossFieldIssues,
+  getAnswers,
+  isAnswerPresent,
+  isFieldRequired,
+  isFieldVisible,
+  normalizeDateAnswers
+} from "../../utils/immigration/formRules";
+const todayISO = () => (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
+const validateField = (field, value) => {
+  const v = field.validation;
+  if (!v) return null;
+  if (value === null || value === void 0 || value === "") return null;
+  if (Array.isArray(value)) return null;
+  if (MONTH_YEAR_FIELDS.has(field.id)) {
+    return parseFlexibleDate(value) ? null : v.message;
+  }
+  if (field.type === "number") {
+    const num = typeof value === "number" ? value : Number(value);
+    if (!Number.isFinite(num)) return v.message;
+    if (v.min !== void 0 && num < v.min) return v.message;
+    if (v.max !== void 0 && num > v.max) return v.message;
+    return null;
+  }
+  if (field.type === "date") {
+    const today = todayISO();
+    const min = v.minDate === "today" ? today : v.minDate;
+    const max = v.maxDate === "today" ? today : v.maxDate;
+    if (min && String(value) < min) return v.message;
+    if (max && String(value) > max) return v.message;
+    return null;
+  }
+  if (v.pattern) {
+    try {
+      return new RegExp(v.pattern).test(String(value)) ? null : v.message;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+};
+const collectIssues = (sections) => {
+  const answers = getAnswers(sections);
+  const issues = [];
+  sections.filter((s) => s.is_active).forEach((section) => {
+    section.fields.forEach((field) => {
+      if (!isFieldVisible(section.id, field, answers)) return;
+      const required = isFieldRequired(section.id, field, answers);
+      if (field.type === "repeater") {
+        const items = Array.isArray(field.answer) ? field.answer : [];
+        if (required && items.length === 0) {
+          issues.push({
+            sectionId: section.id,
+            fieldId: field.id,
+            label: field.label,
+            message: "Please add at least one entry.",
+            inline: true
+          });
+        }
+        items.forEach((item, index) => {
+          (field.subFields || []).forEach((subField) => {
+            const value = item?.[subField.id];
+            const err = validateField(subField, value) || (required && !isAnswerPresent(value) ? "This field is required." : null);
+            if (err) {
+              issues.push({
+                sectionId: section.id,
+                fieldId: field.id,
+                label: `${subField.label} (${field.label} #${index + 1})`,
+                message: err
+              });
+            }
+          });
+        });
+      } else {
+        const err = validateField(field, field.answer) || (required && !isAnswerPresent(field.answer) ? "This field is required." : null);
+        if (err) {
+          issues.push({
+            sectionId: section.id,
+            fieldId: field.id,
+            label: field.label,
+            message: err
+          });
+        }
+      }
+    });
+  });
+  issues.push(...collectChronologyIssues(sections));
+  issues.push(...collectCrossFieldIssues(sections));
+  return issues;
+};
+const collectInvalidLabels = (sections) => {
+  const labels = collectIssues(sections).map((issue) => issue.label);
+  return Array.from(new Set(labels));
+};
 const ClientIntake = () => {
   const router = useRouter();
   const { token } = router.query;
@@ -13,20 +105,28 @@ const ClientIntake = () => {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
-  //const [isQueueActive, setIsQueueActive] = useState(true);
+  const [saveError, setSaveError] = useState("");
   const [showSuccess, setShowSuccess] = useState(false);
+  const [lastSavedAt, setLastSavedAt] = useState(null);
   const latestSectionsRef = React.useRef(sections);
-    React.useEffect(() => {
-      latestSectionsRef.current = sections;
-    }, [sections]);
+  React.useEffect(() => {
+    latestSectionsRef.current = sections;
+  }, [sections]);
   const [hasBeenFocused, setHasBeenFocused] = React.useState(false);
   const [isDirty, setIsDirty] = React.useState(false);
-
   useEffect(() => {
     const fetchForm = async () => {
       try {
         const res = await fetch(`/api/immigration/get-public-form?token=${token}`);
-        if (!res.ok) throw new Error("Invalid or expired link.");
+        if (!res.ok) {
+          let message = "Invalid or expired link.";
+          try {
+            const data2 = await res.json();
+            if (data2?.error) message = data2.error;
+          } catch {
+          }
+          throw new Error(message);
+        }
         const data = await res.json();
         setSections(data.form);
         setInitialDocuments(data.documents);
@@ -38,48 +138,25 @@ const ClientIntake = () => {
     };
     if (token) fetchForm();
   }, [token]);
-
-  /* const handleSaveAnswer = async (sectionId, fieldId, value) => {
-    let updatedSections = [];
-    setSections((prev) => {
-      updatedSections = prev.map((section) => {
-        if (section.id !== sectionId) return section;
-        return {
-          ...section,
-          fields: section.fields.map((field) =>
-            field.id === fieldId ? { ...field, answer: value } : field
-          ),
-        };
-      });
-      return updatedSections;
-    });
-    return await saveProgress(undefined, updatedSections);
-  }; */
-
   const handleInputChange = async (sectionId, fieldId, value) => {
     setIsDirty(true);
-    setSections((prev) =>
-      prev.map((section) => {
-        if (section.id !== sectionId) return section;
-        return {
-          ...section,
-          fields: section.fields.map((field) =>
-            field.id === fieldId ? { ...field, answer: value } : field
-          ),
-        };
-      })
-    );
-  };
-
-  // --- REPEATER STATE HANDLERS ---
-  
-  const handleRepeaterAdd = (sectionId, fieldId) => {
-    setIsDirty(true);
-    setSections(prev => prev.map(section => {
+    setSections((prev) => prev.map((section) => {
       if (section.id !== sectionId) return section;
       return {
         ...section,
-        fields: section.fields.map(field => {
+        fields: section.fields.map(
+          (field) => field.id === fieldId ? { ...field, answer: value } : field
+        )
+      };
+    }));
+  };
+  const handleRepeaterAdd = (sectionId, fieldId) => {
+    setIsDirty(true);
+    setSections((prev) => prev.map((section) => {
+      if (section.id !== sectionId) return section;
+      return {
+        ...section,
+        fields: section.fields.map((field) => {
           if (field.id !== fieldId) return field;
           const currentArray = Array.isArray(field.answer) ? field.answer : [];
           return { ...field, answer: [...currentArray, {}] };
@@ -87,14 +164,13 @@ const ClientIntake = () => {
       };
     }));
   };
-
   const handleRepeaterRemove = (sectionId, fieldId, indexToRemove) => {
     setIsDirty(true);
-    setSections(prev => prev.map(section => {
+    setSections((prev) => prev.map((section) => {
       if (section.id !== sectionId) return section;
       return {
         ...section,
-        fields: section.fields.map(field => {
+        fields: section.fields.map((field) => {
           if (field.id !== fieldId) return field;
           const currentArray = Array.isArray(field.answer) ? field.answer : [];
           return { ...field, answer: currentArray.filter((_, idx) => idx !== indexToRemove) };
@@ -102,14 +178,13 @@ const ClientIntake = () => {
       };
     }));
   };
-
   const handleRepeaterChange = (sectionId, fieldId, index, subFieldId, value) => {
     setIsDirty(true);
-    setSections(prev => prev.map(section => {
+    setSections((prev) => prev.map((section) => {
       if (section.id !== sectionId) return section;
       return {
         ...section,
-        fields: section.fields.map(field => {
+        fields: section.fields.map((field) => {
           if (field.id !== fieldId) return field;
           const currentArray = Array.isArray(field.answer) ? [...field.answer] : [];
           if (currentArray[index]) {
@@ -120,217 +195,297 @@ const ClientIntake = () => {
       };
     }));
   };
-
-
   const saveProgress = React.useCallback(async (event, sectionsToSave) => {
+    const payloadSections = sectionsToSave ?? sections;
+    const validationIssues = collectIssues(payloadSections);
+    if (validationIssues.length > 0) {
+      const invalidLabels = Array.from(new Set(validationIssues.map((issue) => issue.label)));
+      if (event) {
+        alert(`Please fix the following fields before saving:
+- ${invalidLabels.join("\n- ")}`);
+      } else {
+        console.warn("Autosave skipped because of invalid fields:", invalidLabels);
+      }
+      return false;
+    }
     setSaving(true);
+    setSaveError("");
     try {
-      const payloadSections = sectionsToSave ?? sections;
-      await fetch("/api/immigration/update-public-form", {
+      const res = await fetch("/api/immigration/update-public-form", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ token, sections: payloadSections }),
+        body: JSON.stringify({ token, sections: normalizeDateAnswers(payloadSections) })
       });
+      if (!res.ok) {
+        let message = "Failed to save progress. Please try again.";
+        try {
+          const data = await res.json();
+          if (data?.error) message = data.error;
+        } catch {
+        }
+        throw new Error(message);
+      }
       setShowSuccess(true);
-      setTimeout(() => setShowSuccess(false), 2000);
+      setIsDirty(false);
+      setLastSavedAt(/* @__PURE__ */ new Date());
+      setTimeout(() => setShowSuccess(false), 2e3);
+      return true;
     } catch (err) {
-      alert("Failed to save progress. Please try again.");
+      const message = err?.message || "Failed to save progress. Please try again.";
+      setSaveError(message);
+      if (event) alert(message);
+      return false;
     } finally {
       setSaving(false);
     }
   }, [sections, token]);
-
   React.useEffect(() => {
     const handleGlobalFocus = (e) => {
       const target = e.target;
-      if (['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) {
+      if (["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName)) {
         setHasBeenFocused(true);
       }
     };
-    document.addEventListener('focusin', handleGlobalFocus);
-
-    const AUTO_SAVE_INTERVAL = 30000; // 30 seconds
-
+    document.addEventListener("focusin", handleGlobalFocus);
+    const AUTOSAVE_INTERVAL_MS = 6e4;
     const interval = setInterval(async () => {
       if (hasBeenFocused && isDirty) {
         try {
-          await saveProgress(undefined, latestSectionsRef.current);
-          setIsDirty(false);
+          const saved = await saveProgress(void 0, latestSectionsRef.current);
+          if (saved) setIsDirty(false);
         } catch (err) {
-          console.error("Failed to save progress. Please try again.", err);
+          console.error("Autosave failed:", err);
         }
       }
-    }, AUTO_SAVE_INTERVAL);
-
+    }, AUTOSAVE_INTERVAL_MS);
     return () => {
-      document.removeEventListener('focusin', handleGlobalFocus);
+      document.removeEventListener("focusin", handleGlobalFocus);
       clearInterval(interval);
     };
   }, [hasBeenFocused, isDirty, saveProgress]);
-
+  const renderFieldControl = (field, value, onChange, compact = false, required = false) => {
+    const error2 = validateField(field, value) || (required && !isAnswerPresent(value) ? "This field is required." : null);
+    const inputStyle = compact ? { width: "100%", padding: "8px" } : void 0;
+    const cls = compact ? "runner-input" : void 0;
+    let control = null;
+    switch (field.type) {
+      case "text":
+      case "email":
+        control = <input
+          type={field.type}
+          className={cls}
+          style={inputStyle}
+          value={value || ""}
+          placeholder={field.placeholder}
+          pattern={MONTH_YEAR_FIELDS.has(field.id) ? void 0 : field.validation?.pattern}
+          title={field.validation?.message}
+          aria-invalid={!!error2}
+          onChange={(e) => onChange(e.target.value)}
+        />;
+        break;
+      case "number":
+        control = <input
+          type="number"
+          className={cls}
+          style={inputStyle}
+          value={value ?? ""}
+          placeholder={field.placeholder}
+          min={field.validation?.min}
+          max={field.validation?.max}
+          title={field.validation?.message}
+          aria-invalid={!!error2}
+          onChange={(e) => onChange(e.target.value)}
+        />;
+        break;
+      case "textarea":
+        control = <textarea
+          className={cls}
+          style={inputStyle}
+          rows={4}
+          value={value || ""}
+          placeholder={field.placeholder}
+          title={field.validation?.message}
+          aria-invalid={!!error2}
+          onChange={(e) => onChange(e.target.value)}
+        />;
+        break;
+      case "date":
+        control = <input
+          type="date"
+          className={cls}
+          style={inputStyle}
+          value={value || ""}
+          min={field.validation?.minDate === "today" ? todayISO() : field.validation?.minDate}
+          max={field.validation?.maxDate === "today" ? todayISO() : field.validation?.maxDate}
+          title={field.validation?.message}
+          aria-invalid={!!error2}
+          onChange={(e) => onChange(e.target.value)}
+        />;
+        break;
+      case "boolean":
+        control = <select
+          className="stylized-select"
+          style={inputStyle}
+          value={value === true ? "true" : value === false ? "false" : ""}
+          aria-invalid={!!error2}
+          onChange={(e) => onChange(e.target.value === "true")}
+        >
+            <option value="" disabled>Select Yes or No</option>
+            <option value="true">Yes</option>
+            <option value="false">No</option>
+          </select>;
+        break;
+      case "select":
+        control = <select
+          className="stylized-select"
+          style={inputStyle}
+          value={value || ""}
+          aria-invalid={!!error2}
+          onChange={(e) => onChange(e.target.value)}
+        >
+            <option value="" disabled>Select an option</option>
+            {field.options?.map((option) => <option key={option} value={option}>{option}</option>)}
+          </select>;
+        break;
+      default:
+        control = null;
+    }
+    return <>
+        {control}
+        {error2 && <span className="field-error">{error2}</span>}
+      </>;
+  };
   if (loading) return <div className="immigration-page">Loading your form...</div>;
-  if (error)
-    return (
-      <div className="immigration-page">
-        <h3>Error</h3>
-        <p>{error}</p>
-      </div>
-    );
-
-  return (
-    <div className="immigration-page public-intake">
+  if (error) return <div className="immigration-page"><h3>Error</h3><p>{error}</p></div>;
+  const visibleSections = sections.filter((s) => s.is_active);
+  const answers = getAnswers(sections);
+  const issues = collectIssues(sections);
+  const progressFields = visibleSections.flatMap(
+    (section) => section.fields.filter((field) => isFieldVisible(section.id, field, answers))
+  );
+  const totalFields = progressFields.length;
+  const answeredFields = progressFields.filter((field) => isAnswerPresent(field.answer)).length;
+  const progressPct = totalFields > 0 ? Math.round(answeredFields / totalFields * 100) : 0;
+  const saveStatus = saving ? "Saving..." : saveError ? "Save failed" : isDirty ? "Unsaved changes" : lastSavedAt ? `Last saved at ${lastSavedAt.toLocaleTimeString()}` : "Not saved yet";
+  return <div className="immigration-page public-intake">
       <div className="intake-header">
         <h2>Client Information Questionnaire</h2>
         <p>Please fill out the sections below. Your data is saved securely.</p>
       </div>
 
+      <div className="intake-status-panel">
+        <div className="intake-status-row">
+          <span>{answeredFields} of {totalFields} fields answered</span>
+          <span className={isDirty ? "save-status dirty" : saveError ? "save-status error" : "save-status"}>{saveStatus}</span>
+        </div>
+        <div className="intake-progress-track" aria-label="Form progress">
+          <div className="intake-progress-fill" style={{ width: `${progressPct}%` }} />
+        </div>
+      </div>
+
+      {visibleSections.length > 0 && <nav className="intake-section-nav" aria-label="Form sections">
+          {visibleSections.map((section, index) => <a key={section.id} href={`#section-${section.id}`}>{index + 1}. {section.title}</a>)}
+        </nav>}
+
+      {saveError && <div className="intake-error-summary save-error" role="alert">
+          <strong>Could not save:</strong> {saveError}
+        </div>}
+
+      {issues.length > 0 && <div className="intake-error-summary" role="alert">
+          <h3>Please fix the following before saving</h3>
+          <ul>
+            {issues.map((issue, index) => <li key={`${issue.sectionId}-${issue.fieldId}-${index}`}>
+                <a href={`#field-${issue.sectionId}-${issue.fieldId}`}>
+                  {issue.label}: {issue.message}
+                </a>
+              </li>)}
+          </ul>
+        </div>}
+
       <div className="client-intake-page">
-        {/* 
-          --Temporarily remove the QuestionnaireRunner component to allow for direct form filling.
-
-        {isQueueActive ? (
-          <QuestionnaireRunner
-            sections={sections}
-            onSaveAnswer={handleSaveAnswer}
-            onComplete={() => setIsQueueActive(false)}
-          />
-        ) : (
-          ""
-        )} */}
-
         <div className="intake-form-container">
-          {sections
-            .filter((s) => s.is_active)
-            .map((section) => (
-              <div key={section.id} className="intake-section">
-                <h3>{section.title}</h3>
-                <div className="fields-grid">
-                  {section.fields.map((field) => (
-                    <div key={field.id} className="form-group">
-                      <label>{field.label}</label>
+          {visibleSections.map((section) => <div key={section.id} id={`section-${section.id}`} className="intake-section">
+              <h3>{section.title}</h3>
+              <div className="fields-grid">
+                {section.fields.filter((field) => isFieldVisible(section.id, field, answers)).map((field) => {
+    const required = isFieldRequired(section.id, field, answers);
+    const repeaterMessages = issues.filter(
+      (issue) => issue.sectionId === section.id && issue.fieldId === field.id && issue.inline
+    ).map((issue) => issue.message);
+    return <div key={field.id} id={`field-${section.id}-${field.id}`} className="form-group">
+                      <label>
+                        {field.label}
+                        {required && <span className="required-mark"> *</span>}
+                      </label>
 
-                      {field.type === "text" && (
-                        <input
-                          type="text"
-                          value={field.answer || ""}
-                          onChange={(e) => handleInputChange(section.id, field.id, e.target.value)}
-                        />
-                      )}
-
-                      {field.type === "number" && (
-                        <input
-                          type="number"
-                          value={field.answer || ""}
-                          onChange={(e) => handleInputChange(section.id, field.id, e.target.value)}
-                        />
-                      )}
-
-                      {field.type === "textarea" && (
-                        <textarea
-                          value={field.answer || ""}
-                          onChange={(e) => handleInputChange(section.id, field.id, e.target.value)}
-                        />
-                      )}
-
-                      {field.type === "date" && (
-                        <input
-                          type="date"
-                          value={field.answer || ""}
-                          onChange={(e) => handleInputChange(section.id, field.id, e.target.value)}
-                        />
-                      )}
-
-                      {field.type === 'boolean' && (
-                        <select 
-                          className="stylized-select"
-                          required
-                          /* This safely converts true/false/undefined to string values for the select UI */
-                          value={field.answer === true ? 'true' : field.answer === false ? 'false' : ''} 
-                          /* This converts the string back into a strict boolean for your state */
-                          onChange={(e) => handleInputChange(section.id, field.id, e.target.value === 'true')}
-                        >
-                          <option value="" disabled>Select Yes or No</option>
-                          <option value="true">Yes</option>
-                          <option value="false">No</option>
-                        </select>
-                      )}
-
-                      {field.type === "select" && (
-                        <select
-                          value={field.answer || ""}
-                          onChange={(e) => handleInputChange(section.id, field.id, e.target.value)}
-                        >
-                          {field.options?.map((option) => (
-                            <option key={option} value={option}>
-                              {option}
-                            </option>
-                          ))}
-                        </select>
-                      )}
-                      {field.type === "email" && (
-                        <input
-                          type="email"
-                          value={field.answer || ""}
-                          onChange={(e) => handleInputChange(section.id, field.id, e.target.value)}
-                        />
-                      )}
-                      {field.type === "repeater" && (
-                        <div className="repeater-container">
-                          {(field.answer || []).map((item, index) => (
-                           <div key={index} className="repeater-item">
-                            <div className="repeater-header">
-                              <h4>Entry #{index + 1}</h4>
-                              <button 
-                                type="button" 
-                                className="btn-remove-repeater"
-                                onClick={() => handleRepeaterRemove(section.id, field.id, index)}
-                              >
-                                Remove
-                              </button>
-                            </div>
-                            {field.subFields?.map(subField => (
-                              <div key={subField.id} className="form-group" style={{ marginBottom: '10px' }}>
-                                <label style={{ display: 'block', marginBottom: '4px' }}>{subField.label}</label>
-                                {(subField.type === 'text' || subField.type === 'date') && (
-                                  <input 
-                                    type={subField.type}
-                                    className="runner-input" /* Reusing your existing input class */
-                                    style={{ width: '100%', padding: '8px' }}
-                                    value={item[subField.id] || ''}
-                                    onChange={(e) => handleRepeaterChange(section.id, field.id, index, subField.id, e.target.value)}
-                                  />
-                                )}
+                      {field.type === "repeater" ? <div className="repeater-container">
+                          {(Array.isArray(field.answer) ? field.answer : []).map((item, index) => <div key={index} className="repeater-item">
+                              <div className="repeater-header">
+                                <h4>Entry #{index + 1}</h4>
+                                <button
+      type="button"
+      className="btn-remove-repeater"
+      onClick={() => handleRepeaterRemove(section.id, field.id, index)}
+    >
+                                  Remove
+                                </button>
                               </div>
-                            ))}
-                          </div>
-                          ))}
+                              {field.subFields?.map((subField) => <div key={subField.id} className="form-group" style={{ marginBottom: "10px" }}>
+                                  <label style={{ display: "block", marginBottom: "4px" }}>
+                                    {subField.label}
+                                    {required && <span className="required-mark"> *</span>}
+                                  </label>
+                                  {renderFieldControl(
+      subField,
+      item?.[subField.id],
+      (value) => handleRepeaterChange(section.id, field.id, index, subField.id, value),
+      true,
+      required
+    )}
+                                </div>)}
+                            </div>)}
 
                           <button
-                            type="button"
-                            className="btn-add-repeater"
-                            onClick={() => handleRepeaterAdd(section.id, field.id)}
-                          >
-                            {field.addButtonLabel || "Add Entry"}
+      type="button"
+      className="btn-add-repeater"
+      onClick={() => handleRepeaterAdd(section.id, field.id)}
+    >
+                            {field.addButtonLabel || "+ Add Another"}
                           </button>
-                        </div>
-                      )}
-                    </div>
-                  ))}
-                </div>
+                          {repeaterMessages.map((message, index) => <span key={index} className="field-error block-error">{message}</span>)}
+                        </div> : renderFieldControl(
+      field,
+      field.answer,
+      (value) => handleInputChange(section.id, field.id, value),
+      false,
+      required
+    )}
+                    </div>;
+  })}
               </div>
-            ))}
+            </div>)}
         </div>
 
-        <ClientDocumentChecklist initialDocs={initialDocuments} />
+        <ClientDocumentChecklist initialDocs={initialDocuments} sections={sections} />
+
       </div>
 
       <div className="intake-footer">
-        <button className="btn-primary" onClick={saveProgress} disabled={saving}>
-          {saving ? "Saving..." : showSuccess ? "Saved ✓" : "Save Progress"}
+        <span className="footer-save-status">{saveStatus}</span>
+        <button
+    className="btn-primary"
+    onClick={saveProgress}
+    disabled={saving}
+  >
+          {saving ? "Saving..." : showSuccess ? "Saved \u2713" : "Save Progress"}
         </button>
       </div>
-    </div>
-  );
+    </div>;
 };
-
-export default ClientIntake;
+var ClientIntake_default = ClientIntake;
+export {
+  collectInvalidLabels,
+  collectIssues,
+  ClientIntake_default as default,
+  validateField
+};
