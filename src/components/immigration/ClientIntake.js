@@ -268,11 +268,12 @@ const ClientIntake = () => {
     const inputStyle = compact ? { width: "100%", padding: "8px" } : void 0;
     const cls = compact ? "runner-input" : void 0;
     let control = null;
-    switch (field.type) {
+    const effectiveType = field.type || (field.id === "ceremony_guests" ? "number" : field.id === "extra_friend_met_other" ? "boolean" : "text");
+    switch (effectiveType) {
       case "text":
       case "email":
         control = <input
-          type={field.type}
+          type={effectiveType}
           className={cls}
           style={inputStyle}
           value={value || ""}
@@ -348,7 +349,15 @@ const ClientIntake = () => {
           </select>;
         break;
       default:
-        control = null;
+        control = <input
+          type="text"
+          className={cls}
+          style={inputStyle}
+          value={value || ""}
+          placeholder={field.placeholder}
+          aria-invalid={!!error2}
+          onChange={(e) => onChange(e.target.value)}
+        />;
     }
     return <>
         {control}
